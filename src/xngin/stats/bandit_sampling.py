@@ -1,5 +1,6 @@
 import numpy as np
 from scipy.optimize import minimize
+from scipy.stats import beta as scipy_beta
 
 from xngin.apiserver.limits import TOP_TWO_BETA, TOP_TWO_MIN_ARMS
 from xngin.apiserver.routers.common_enums import (
@@ -15,7 +16,7 @@ from xngin.apiserver.sqla import tables
 
 
 # ------------- Utilities for sampling and updating arms ----------------
-# --- Sampling functions for Thompson Sampling ---
+# --- Sampling functions for Thompson Sampling and UCB ---
 def _sample_beta_binomial(
     alphas: np.ndarray, betas: np.ndarray, random_state: int | None = None, use_top_two: bool = False
 ) -> int:
@@ -40,6 +41,24 @@ def _sample_beta_binomial(
         leader, challenger = int(sorted_idx[0]), int(sorted_idx[1])
         return leader if rng.random() < TOP_TWO_BETA else challenger
     return int(samples.argmax())
+
+
+def _sample_ucb_beta_binomial(
+    alphas: np.ndarray, betas: np.ndarray, confidence_level: float = 0.95
+) -> int:
+    """
+    Upper Confidence Bound (UCB) Sampling with Beta-Binomial distribution.
+    Uses Bayes UCB by selecting the arm with the highest confidence_level
+    percentile of its posterior distribution.
+
+    Parameters
+    ----------
+    alphas: alpha parameter of Beta distribution for each arm
+    betas: beta parameter of Beta distribution for each arm
+    confidence_level: The percentile of the posterior to use as the upper bound
+    """
+    ucb_scores = scipy_beta.ppf(confidence_level, alphas, betas)
+    return int(ucb_scores.argmax())
 
 
 def _sample_normal(
@@ -194,9 +213,10 @@ def choose_arm(
     experiment: tables.Experiment,
     sorted_context_vals: list[float] | None = None,
     random_state: int | None = None,
+    algorithm: str = "thompson",
 ) -> tables.Arm:
     """
-    Choose arm based on posterior using Thompson Sampling.
+    Choose arm based on posterior using Thompson Sampling or UCB.
 
     For experiments with ≥TOP_TWO_MIN_ARMS arms, uses Top-Two Thompson
     Sampling: takes the top two arms from a single posterior sample and
@@ -222,12 +242,15 @@ def choose_arm(
             raise ValueError("Beta prior is only supported for Bernoulli rewards.")
         alphas = np.array([arm.alpha for arm in sorted_arms])
         betas = np.array([arm.beta for arm in sorted_arms])
-        arm_index = _sample_beta_binomial(
-            alphas=alphas,
-            betas=betas,
-            random_state=random_state,
-            use_top_two=use_top_two,
-        )
+        if algorithm == "ucb":
+            arm_index = _sample_ucb_beta_binomial(alphas=alphas, betas=betas)
+        else:
+            arm_index = _sample_beta_binomial(
+                alphas=alphas,
+                betas=betas,
+                random_state=random_state,
+                use_top_two=use_top_two,
+            )
 
     elif experiment.prior_type == PriorTypes.NORMAL.value:
         mus = [np.array(arm.mu) for arm in sorted_arms]
@@ -238,6 +261,9 @@ def choose_arm(
             if experiment.reward_type == LikelihoodTypes.NORMAL.value
             else ContextLinkFunctions.LOGISTIC
         )
+        if algorithm == "ucb":
+            raise NotImplementedError("UCB is not yet implemented for Normal priors.")
+
         arm_index = _sample_normal(
             mus=mus,
             covariances=covariances,

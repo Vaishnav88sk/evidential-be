@@ -110,6 +110,33 @@ def test_update_arm():
     assert arm.covariance != covariance
 
 
+def test_choose_arm_ucb():
+    # Test UCB explicitly favors uncertainty
+    beta_binom_experiment = make_experiment_table(
+        experiment_type=ExperimentsType.MAB_ONLINE, prior_type=PriorTypes.BETA, reward_type=LikelihoodTypes.BERNOULLI
+    )
+    # Arm 0: High certainty, mean 0.5
+    beta_binom_experiment.arms[0].id = "certain_arm"
+    beta_binom_experiment.arms[0].alpha = 50.0
+    beta_binom_experiment.arms[0].beta = 50.0
+    
+    # Arm 1: High uncertainty, mean 0.5
+    beta_binom_experiment.arms[1].id = "uncertain_arm"
+    beta_binom_experiment.arms[1].alpha = 1.0
+    beta_binom_experiment.arms[1].beta = 1.0
+
+    arm = choose_arm(experiment=beta_binom_experiment, algorithm="ucb")
+    # UCB should favor the uncertain arm because its 95th percentile is higher (0.95 vs ~0.58)
+    assert arm.id == "uncertain_arm"
+
+    # Test UCB normal fallback
+    normal_experiment = make_experiment_table(
+        experiment_type=ExperimentsType.MAB_ONLINE, prior_type=PriorTypes.NORMAL, reward_type=LikelihoodTypes.BERNOULLI
+    )
+    with pytest.raises(NotImplementedError):
+        choose_arm(experiment=normal_experiment, algorithm="ucb")
+
+
 # --- Top-Two Thompson Sampling tests ---
 
 N_DRAWS = 200
